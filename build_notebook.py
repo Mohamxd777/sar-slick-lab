@@ -17,14 +17,16 @@ def main():
     cells = [
         cell("markdown", "# SAR Slick Lab\nFive-class oil-spill segmentation with U-Net and DeepLabV3+.\n"
              "Attach the `nabilsherif/oil-spill` dataset and select a GPU accelerator. Enable internet to fetch "
-             "the torchvision ResNet-18 ImageNet weights. The cells below write the exact same modules as the local repo. "
+             "the Keras ResNet50 ImageNet weights. The cells below write the exact same modules as the local repo. "
              "The final run opens the official test split only after all four validation-selected models are trained."),
         cell("code", """import os
 import sys
 from pathlib import Path
 
-import torch
-assert torch.cuda.is_available(), "Select a GPU accelerator in Kaggle settings."
+import os
+os.environ["KERAS_BACKEND"] = "tensorflow"
+import tensorflow as tf
+assert tf.config.list_physical_devices("GPU"), "Select a GPU accelerator in Kaggle settings."
 work = Path("/kaggle/working/sar-slick-lab")
 work.mkdir(parents=True, exist_ok=True)
 os.chdir(work)
@@ -32,7 +34,7 @@ dataset = Path("/kaggle/input/oil-spill")
 if not dataset.is_dir():
     dataset = Path("/kaggle/input/datasets/nabilsherif/oil-spill")
 assert dataset.is_dir(), "Attach the nabilsherif/oil-spill dataset before running."
-print(torch.cuda.get_device_name(), dataset)"""),
+print(tf.config.list_physical_devices("GPU"), dataset)"""),
     ]
     for name in MODULES:
         cells.append(cell("code", f"%%writefile {name}\n" + (ROOT / name).read_text(encoding="utf-8-sig")))

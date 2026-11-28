@@ -6,3 +6,5 @@ runs/
 *.pt
 *.zip
 .ipynb_checkpoints/
+
+*.keras

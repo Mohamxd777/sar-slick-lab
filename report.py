@@ -14,8 +14,8 @@ TEAL = colors.HexColor("#06696c")
 INK = colors.HexColor("#19303b")
 EXPERIMENTS = [("U-Net CE", "Scratch U-Net", "Cross-entropy"),
                ("U-Net balanced", "Scratch U-Net", "Weighted CE + 0.5 Dice loss"),
-               ("DeepLab CE", "ImageNet ResNet-18", "Cross-entropy"),
-               ("DeepLab balanced", "ImageNet ResNet-18", "Weighted CE + 0.5 Dice loss")]
+               ("DeepLab CE", "ImageNet ResNet50", "Cross-entropy"),
+               ("DeepLab balanced", "ImageNet ResNet50", "Weighted CE + 0.5 Dice loss")]
 
 
 def load(path):
@@ -86,7 +86,7 @@ def build(run, destination):
     section("3. U-Net and DeepLabV3+",
             "U-Net starts from random weights. Four encoder blocks and max-pools precede a bottleneck. "
             "Bilinear decoder upsampling and skip concatenation restore fine spatial information. DeepLabV3+ "
-            "starts its ResNet-18 encoder from torchvision ImageNet-1K V1 and fine-tunes all layers from epoch one. "
+            "starts its ResNet50 encoder from Keras Applications ImageNet and fine-tunes all layers from epoch one. "
             "Atrous spatial pyramid pooling gathers multi-scale context, and a stride-four encoder skip restores "
             "local detail. Both heads return five logits per pixel on the input grid.")
     section("4. Controlled experiments",
@@ -103,6 +103,12 @@ def build(run, destination):
             "are selected. IoU divides overlap by union, and Dice divides twice the overlap by the sum of both areas. "
             "Average IoU equally over classes with nonzero union. Pixel accuracy weights each pixel equally, so it "
             "can be high even when oil and ships are missed. Confusion rows represent ground truth.")
+    if benchmark and results.get("test_unknown_color_policy"):
+        test_audit = load(run / "test-audit.json")
+        section("Undefined test labels",
+                f"The official test annotations contain {test_audit.get('ignored_pixels', 0)} pixels with undefined RGB colors. "
+                "These become void label 255 before resizing and are excluded from loss and confusion counts. "
+                "Training and validation continue to reject undefined labels. No class is guessed for a void pixel.")
     if benchmark:
         audit = load(run / "audit.json")
         train_counts = audit["train"]["pixel_counts"]

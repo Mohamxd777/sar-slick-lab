@@ -9,11 +9,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import torch
-from torch.utils.data import DataLoader
+import os
+os.environ["KERAS_BACKEND"] = "tensorflow"
+import zipfile
+import keras
+import tensorflow as tf
 
 from data_io import COLORS, MEAN, NAMES, STD, Tiles, audit, split_pairs
-from metrics import confusion, objective, scores
+from metrics import confusion, SegmentationLoss, scores
 from models import DeepLabV3Plus, UNet
 
 EXPERIMENTS = {"unet-ce": ("unet", False), "unet-balanced": ("unet", True),
@@ -26,23 +29,33 @@ def write_json(path, data):
     temp.replace(path)
 
 
-def save_checkpoint(path, data):
-    temp = path.with_suffix(".tmp")
-    torch.save(data, temp)
+def save_checkpoint(path, model, state=None):
+    temp = path.with_name(path.stem + ".tmp.keras")
+    model.save(temp)
+    if state is not None:
+        with zipfile.ZipFile(temp, "a") as archive:
+            archive.writestr("sar_state.json", json.dumps(state, allow_nan=False))
     temp.replace(path)
 
 
+def checkpoint_state(path):
+    with zipfile.ZipFile(path) as archive:
+        return json.loads(archive.read("sar_state.json"))
+
+
 def seed(value):
-    random.seed(value)
-    np.random.seed(value)
-    torch.manual_seed(value)
+    keras.utils.set_random_seed(value)
 
 
-def loader(pairs, args, training=False, epoch=0):
-    return DataLoader(Tiles(pairs, args.size, training), batch_size=args.batch,
-                      shuffle=training, num_workers=args.workers,
-                      generator=torch.Generator().manual_seed(args.seed + epoch),
-                      pin_memory=args.device == "cuda")
+def loader(pairs, args, training=False, epoch=0, ignore_unknown=False):
+    tiles = Tiles(pairs, args.size, training, ignore_unknown)
+    order = np.arange(len(tiles))
+    if training:
+        np.random.default_rng(args.seed + epoch).shuffle(order)
+    for start in range(0, len(order), args.batch):
+        items = [tiles[int(i)] for i in order[start:start + args.batch]]
+        yield (np.stack([item[0] for item in items]), np.stack([item[1] for item in items]),
+               [item[2] for item in items])
 
 
 def visualize(panels, path):
@@ -58,44 +71,62 @@ def visualize(panels, path):
     plt.close(fig)
 
 
+def color_mask(mask):
+    rgb = np.full((*mask.shape, 3), 127, dtype=np.uint8)
+    valid = mask != 255
+    rgb[valid] = COLORS[mask[valid]]
+    return rgb
+
+
 def image_for_display(image):
-    return ((image.cpu() * STD + MEAN).clamp(0, 1)).permute(1, 2, 0).numpy()
+    return np.clip(np.asarray(image) * STD + MEAN, 0, 1)
 
 
-def pass_epoch(model, batches, device, weights, optimizer=None, scaler=None, collect=False):
-    model.train(optimizer is not None)
+def steps(model, loss_fn, optimizer):
+    @tf.function(reduce_retracing=True)
+    def training(x, y):
+        with tf.GradientTape() as tape:
+            logits = model(x, training=True)
+            loss = loss_fn(y, logits)
+        gradients = tape.gradient(loss, model.trainable_variables)
+        optimizer.apply_gradients(zip(gradients, model.trainable_variables))
+        return loss, tf.argmax(logits, axis=-1, output_type=tf.int32)
+
+    @tf.function(reduce_retracing=True)
+    def validation(x, y):
+        logits = model(x, training=False)
+        return loss_fn(y, logits), tf.argmax(logits, axis=-1, output_type=tf.int32)
+    return training, validation
+
+
+def pass_epoch(model, batches, device, weights, optimizer=None, collect=False, step=None):
     total_loss, total_images = 0., 0
-    matrix = torch.zeros((5, 5), dtype=torch.int64)
+    matrix = np.zeros((5, 5), dtype=np.int64)
     selected = {}
-    for x, y, names in batches:
-        x, y = x.to(device), y.to(device)
-        if optimizer is not None:
-            optimizer.zero_grad(set_to_none=True)
-        with torch.set_grad_enabled(optimizer is not None):
-            with torch.autocast(device, enabled=device == "cuda"):
-                logits = model(x)
-                loss = objective(logits, y, weights)
-            if optimizer is not None:
-                scaler.scale(loss).backward()
-                scaler.step(optimizer)
-                scaler.update()
-        predictions = logits.detach().argmax(dim=1)
-        matrix += confusion(predictions, y).cpu()
-        total_loss += float(loss.detach()) * len(x)
+    if step is None:
+        _, step = steps(model, SegmentationLoss(weights), None)
+    start = time.perf_counter()
+    for batch_index, (x, y, names) in enumerate(batches, 1):
+        loss, predicted = step(x, y)
+        predictions = predicted.numpy()
+        matrix += confusion(predictions, y)
+        total_loss += float(loss) * len(x)
         total_images += len(x)
+        if optimizer is not None and batch_index % 25 == 0:
+            print(f"  trained {total_images} images in {time.perf_counter() - start:.0f}s", flush=True)
         if collect:
-            for image, target, pred, name in zip(x.cpu(), y.cpu().numpy(), predictions.cpu().numpy(), names):
+            for image, target, pred, name in zip(x, y, predictions, names):
                 oil_errors = np.count_nonzero(((target == 1) & (pred == 2)) | ((target == 2) & (pred == 1)))
                 ship_misses = np.count_nonzero((target == 3) & (pred != 3))
                 for kind, count in [("First test tile", 1), ("Oil/look-alike errors", oil_errors), ("Missed ship pixels", ship_misses)]:
                     if count > selected.get(kind, (0, None))[0]:
                         selected[kind] = (count, (name, [("SAR", image_for_display(image)),
-                                                        ("Ground truth", COLORS[target]), ("Prediction", COLORS[pred])]))
+                            ("Ground truth", color_mask(target)), ("Prediction", COLORS[pred])]))
     return {"loss": total_loss / total_images, **scores(matrix)}, selected
 
 
-def make_model(architecture, pretrained):
-    return UNet() if architecture == "unet" else DeepLabV3Plus(pretrained)
+def make_model(architecture, pretrained, size=256):
+    return UNet(size) if architecture == "unet" else DeepLabV3Plus(pretrained, size)
 
 
 def plot_history(history, path):
@@ -130,48 +161,58 @@ def plot_confusion(matrix, path):
 
 def train(args, name, train_pairs, validation_pairs, weights, split_manifest):
     architecture, balanced = EXPERIMENTS[name]
-    weights = weights.to(args.device) if balanced else None
+    weights = weights if balanced else None
     directory = args.out / name
     directory.mkdir(exist_ok=True)
-    latest = directory / "latest.pt"
-    checkpoint = torch.load(latest, map_location="cpu", weights_only=True) if latest.exists() else None
-    config = {"architecture": architecture, "balanced": balanced,
-              "encoder_weights": "ImageNet-1K V1" if architecture == "deeplab" and not args.smoke else None,
+    latest = directory / "latest.keras"
+    checkpoint = checkpoint_state(latest) if latest.exists() else None
+    config = {"architecture": architecture, "balanced": balanced, "framework": "keras-tensorflow",
+              "encoder_weights": "ResNet50 ImageNet" if architecture == "deeplab" and not args.smoke else None,
               "size": args.size, "batch": args.batch, "seed": args.seed, "lr": args.lr,
-              "device": args.device, "smoke": args.smoke, "split": split_manifest,
+              "weight_decay": 1e-4, "device": args.device, "smoke": args.smoke, "split": split_manifest,
               "class_weights": weights.tolist() if balanced else None}
     if checkpoint and {**checkpoint["config"], "device": args.device} != config:
         raise ValueError(f"Configuration changed for {name}. Use a new output directory.")
+    keras.backend.clear_session()
     seed(args.seed)
-    model = make_model(architecture, config["encoder_weights"] is not None and checkpoint is None).to(args.device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    scaler = torch.amp.GradScaler("cuda", enabled=args.device == "cuda")
-    history, best_score, best_epoch = [], -1., 0
+    loss_fn = SegmentationLoss(weights)
     if checkpoint:
-        model.load_state_dict(checkpoint["model"])
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        if checkpoint["config"]["device"] == args.device and checkpoint["scaler"]:
-            scaler.load_state_dict(checkpoint["scaler"])
+        model = keras.models.load_model(latest)
         history, best_score, best_epoch = (checkpoint[key] for key in ("history", "best_score", "best_epoch"))
+    else:
+        model = make_model(architecture, config["encoder_weights"] is not None, args.size)
+        model.compile(optimizer=keras.optimizers.AdamW(learning_rate=args.lr, weight_decay=1e-4), loss=loss_fn)
+        # Build slots before saving so optimizer state round-trips fully.
+        model.optimizer.build(model.trainable_variables)
+        history, best_score, best_epoch = [], -1., 0
     if len(history) > args.epochs:
         raise ValueError("The output already contains more epochs than requested.")
-    validation = loader(validation_pairs, args)
+    training_step, validation_step = steps(model, loss_fn, model.optimizer)
+    write_json(directory / "config.json", {**config, "epochs": args.epochs})
     for epoch in range(len(history) + 1, args.epochs + 1):
         start = time.perf_counter()
         seed(args.seed + epoch)
-        tr, _ = pass_epoch(model, loader(train_pairs, args, True, epoch), args.device, weights, optimizer, scaler)
-        val, _ = pass_epoch(model, validation, args.device, weights)
-        history.append({"epoch": epoch, "device": args.device, "train": tr, "validation": val, "seconds": time.perf_counter() - start})
-        if val["miou"] > best_score:
+        print(f"{name}: starting epoch {epoch}/{args.epochs}", flush=True)
+        tr, _ = pass_epoch(model, loader(train_pairs, args, True, epoch), args.device, weights,
+                           optimizer=model.optimizer, step=training_step)
+        val, _ = pass_epoch(model, loader(validation_pairs, args), args.device, weights, step=validation_step)
+        history.append({"epoch": epoch, "device": args.device, "train": tr, "validation": val,
+                        "seconds": time.perf_counter() - start})
+        improved = val["miou"] > best_score
+        if improved:
             best_score, best_epoch = val["miou"], epoch
-            save_checkpoint(directory / "best.pt", {"model": model.state_dict(), "config": config, "epoch": epoch})
-        save_checkpoint(latest, {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                                 "scaler": scaler.state_dict(), "history": history, "config": config,
-                                 "best_score": best_score, "best_epoch": best_epoch})
+        state = {"history": history, "config": config, "best_score": best_score, "best_epoch": best_epoch}
+        if improved:
+            save_checkpoint(directory / "best.keras", model, state)
+        save_checkpoint(latest, model, state)
         write_json(directory / "history.json", history)
-        print(f"{name} epoch {epoch}: train mIoU={tr['miou']:.3f} val mIoU={val['miou']:.3f}", flush=True)
-    write_json(directory / "history.json", history)
-    write_json(directory / "config.json", {**config, "epochs": args.epochs})
+        seconds_per_epoch = np.mean([row["seconds"] for row in history[-3:]])
+        remaining = seconds_per_epoch * (args.epochs - epoch)
+        write_json(args.out / "progress.json", {"experiment": name, "epoch": epoch,
+            "epochs": args.epochs, "seconds_per_epoch": float(seconds_per_epoch),
+            "experiment_remaining_seconds": float(remaining), "validation_miou": val["miou"]})
+        print(f"{name} epoch {epoch}: train mIoU={tr['miou']:.3f} val mIoU={val['miou']:.3f}; "
+              f"{seconds_per_epoch:.0f}s/epoch; remaining for this experiment: {remaining / 60:.1f} min", flush=True)
     plot_history(history, directory / "history.png")
     return {"experiment": name, "best_epoch": best_epoch, "val_miou": best_score,
             "seconds": sum(row["seconds"] for row in history)}
@@ -180,11 +221,11 @@ def train(args, name, train_pairs, validation_pairs, weights, split_manifest):
 def resized_weights(pairs, size):
     counts = np.zeros(5, dtype=np.int64)
     for _, mask, _ in Tiles(pairs, size):
-        counts += np.bincount(mask.numpy().ravel(), minlength=5)
+        counts += np.bincount(mask.ravel(), minlength=5)
     if (counts == 0).any():
         raise ValueError(f"Every training class must survive resizing. Counts: {counts.tolist()}")
     weights = np.sqrt(counts.max() / counts).clip(1, 8)
-    return torch.tensor(weights, dtype=torch.float32), counts.tolist()
+    return weights.astype(np.float32), counts.tolist()
 
 
 def main():
@@ -197,7 +238,7 @@ def main():
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=.001)
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda" if tf.config.list_physical_devices("GPU") else "cpu")
     parser.add_argument("--smoke", action="store_true", help="Run synthetic fixture without encoder weights.")
     parser.add_argument("--train-only", action="store_true", help="Stop before opening the official test set.")
     parser.add_argument("--experiment", choices=EXPERIMENTS, action="append",
@@ -208,9 +249,11 @@ def main():
     if args.epochs < 1 or args.batch < 1 or args.size < 32 or args.size % 16:
         parser.error("Use positive epochs and batch size, and an image size divisible by 16 and at least 32.")
     if args.device == "cpu":
-        torch.set_num_threads(min(4, torch.get_num_threads()))
-    if args.device == "cuda" and not torch.cuda.is_available():
-        parser.error("CUDA is unavailable in this PyTorch environment.")
+        tf.config.set_visible_devices([], "GPU")
+        tf.config.threading.set_intra_op_parallelism_threads(4)
+        tf.config.threading.set_inter_op_parallelism_threads(2)
+    if args.device == "cuda" and not tf.config.list_physical_devices("GPU"):
+        parser.error("No TensorFlow GPU is available. Use --device cpu or a Linux/WSL2 TensorFlow GPU environment.")
     if args.smoke != (args.data / "SYNTHETIC_FIXTURE").is_file():
         parser.error("Synthetic data must be explicitly marked and run with --smoke.")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -222,12 +265,14 @@ def main():
     validation_pairs = [official[i] for i in permutation[:n_val]]
     train_pairs = [official[i] for i in permutation[n_val:]]
     split_manifest = {"train": [p[0].stem for p in train_pairs], "validation": [p[0].stem for p in validation_pairs]}
+    print(f"Preparing {len(train_pairs)} train / {len(validation_pairs)} validation tiles...", flush=True)
     weights, counts = resized_weights(train_pairs, args.size)
+    print("Auditing original image and mask pixels...", flush=True)
     write_json(args.out / "audit.json", {"train": audit(train_pairs), "validation": audit(validation_pairs),
                                        "resized_train_counts": counts, "class_names": NAMES, "rgb": COLORS.tolist()})
     samples = []
     for x, y, name in list(Tiles(validation_pairs[:4], args.size)):
-        samples.append((name, [("SAR", image_for_display(x)), ("Ground truth", COLORS[y.numpy()])]))
+        samples.append((name, [("SAR", image_for_display(x)), ("Ground truth", COLORS[y])]))
     visualize(samples, args.out / "dataset-preview.png")
     rows = [train(args, name, train_pairs, validation_pairs, weights, split_manifest) for name in dict.fromkeys(args.experiment or EXPERIMENTS)]
     if args.train_only:
@@ -235,22 +280,23 @@ def main():
     test = split_pairs(args.data, "test")
     if not args.smoke and len(test) != 110:
         raise ValueError(f"Expected 110 official test pairs, found {len(test)}.")
-    write_json(args.out / "test-audit.json", audit(test))
+    write_json(args.out / "test-audit.json", audit(test, ignore_unknown=True))
     for row in rows:
         name = row["experiment"]
         directory = args.out / name
-        checkpoint = torch.load(directory / "best.pt", map_location="cpu", weights_only=True)
-        model = make_model(checkpoint["config"]["architecture"], False).to(args.device)
-        model.load_state_dict(checkpoint["model"])
-        metrics, selected = pass_epoch(model, loader(test, args), args.device, None, collect=True)
+        keras.backend.clear_session()
+        model = keras.models.load_model(directory / "best.keras", compile=False)
+        metrics, selected = pass_epoch(model, loader(test, args, ignore_unknown=True), args.device, None, collect=True)
         del metrics["loss"]
+        metrics["ignored_pixels"] = len(test) * args.size ** 2 - int(np.asarray(metrics["confusion"]).sum())
         row.update(metrics)
         plot_confusion(metrics["confusion"], directory / "confusion.png")
         visualize([panel for _, panel in selected.values()], directory / "predictions.png")
         row["examples"] = {kind: {"tile": panel[0], "pixels": int(count) if kind != "First test tile" else None}
                            for kind, (count, panel) in selected.items()}
     write_json(args.out / "results.json", {"synthetic": args.smoke, "test_images": len(test),
-                                         "device": torch.cuda.get_device_name() if args.device == "cuda" else "CPU",
+                                         "test_unknown_color_policy": "Ignore label 255 in loss and metrics; no guessed classes",
+                                         "device": tf.config.list_physical_devices("GPU")[0].name if args.device == "cuda" else "CPU",
                                          "experiments": rows})
     print(f"Results written to {args.out / 'results.json'}")
 
