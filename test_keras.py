@@ -65,7 +65,11 @@ class KerasMigrationTests(unittest.TestCase):
         self.assertEqual(int(decode(unknown, ignore_unknown=True)[0, 0]), 255)
 
     def test_checkpoint_restores_logits_optimizer_and_state(self):
-        tf.config.threading.set_intra_op_parallelism_threads(2)
+        try:
+            tf.config.threading.set_intra_op_parallelism_threads(2)
+        except RuntimeError:
+            # Another test may already have initialized TensorFlow's runtime.
+            pass
         model = UNet(32)
         loss = SegmentationLoss([1, 2, 3, 4, 5])
         model.compile(optimizer=keras.optimizers.AdamW(.001), loss=loss)

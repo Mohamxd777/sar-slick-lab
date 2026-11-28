@@ -52,6 +52,16 @@ model = keras.models.load_model('runs/final/unet-ce/best.keras', compile=False)
 labels = model(x, training=False).numpy().argmax(axis=-1)
 ```
 
+## Streamlit inference app
+
+The repository includes the validation-selected balanced U-Net checkpoint and a Streamlit interface for uploading SAR imagery, viewing the predicted mask and overlay, inspecting class coverage, and downloading the result.
+
+```powershell
+streamlit run streamlit_app.py
+```
+
+The deployed app runs inference at 256×256. It is a research demonstration, not an operational spill alert system.
+
 Outputs include dataset audits, alignment preview, histories, loss/mIoU plots, checkpoints, normalized confusion plots, representative predictions and `results.json` with per-class IoU/Dice, mIoU and accuracy. Scores use the resized grid; tiny objects can disappear. A single tile-level split and seed do not quantify scene leakage or statistical uncertainty.
 
 ## Verification and Kaggle

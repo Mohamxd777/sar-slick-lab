@@ -8,3 +8,4 @@ runs/
 .ipynb_checkpoints/
 
 *.keras
+.streamlit/secrets.toml

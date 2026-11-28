@@ -4,3 +4,5 @@ numpy>=1.26,<3
 Pillow>=10,<14
 matplotlib>=3.8,<4
 reportlab>=4,<6
+streamlit>=1.65,<2
+pandas>=2.2,<4
