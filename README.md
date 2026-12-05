@@ -2,6 +2,10 @@
 
 Five-class SAR segmentation with a scratch U-Net and ImageNet-pretrained DeepLabV3+. This version uses Keras with the TensorFlow backend throughout: NHWC arrays, TensorFlow gradients, Keras AdamW, and portable `.keras` models. There is no PyTorch dependency.
 
+**Start here:** [Kaggle interactive launch guide](KAGGLE_README.md) · [Downloadable notebook](SAR_Slick_Lab.ipynb) · [Local inference app](#streamlit-inference-app)
+
+The Kaggle guide runs in the editor's interactive session to avoid starting a separate queued batch job. Free GPU allocation can still queue; CPU mode avoids requesting a GPU and runs more slowly. The notebook includes an explicit results download step.
+
 ## Migration
 
 U-Net retains widths 24/48/96/192, a 384-channel bottleneck, bilinear skips and group normalization. DeepLab now uses the Keras Applications **ResNet50** encoder's stride-16 stage, rather than the original torchvision ResNet18. The encoder is trainable from epoch one. This is an architecture change: results are not directly comparable with the old encoder. The shared loader standardizes RGB using ImageNet means/stds; a serializable layer inside DeepLab restores RGB and applies ResNet50's required BGR centering. Inputs are `[batch,height,width,3]`, outputs are float32 logits `[batch,height,width,5]`; use `argmax(axis=-1)` for masks.
@@ -70,9 +74,13 @@ Outputs include dataset audits, alignment preview, histories, loss/mIoU plots, c
 python smoke_fixture.py
 python run.py --data data/synthetic --out runs/smoke --epochs 1 --batch 2 --size 32 --smoke --device cpu
 python build_notebook.py
+python -m pip install pytest
+python -m pytest -q
 ```
 
-Synthetic tiles check execution only and do not establish SAR performance. Import `SAR_Slick_Lab.ipynb` into Kaggle, attach `nabilsherif/oil-spill`, enable Internet and a GPU, then Save & Run All. The notebook packages the same source and runs the full benchmark. Native `.keras` archives require the custom classes above when loaded in a fresh process.
+Synthetic tiles check execution only and do not establish SAR performance. Import `SAR_Slick_Lab.ipynb` into Kaggle, attach `nabilsherif/oil-spill`, enable Internet, and use **Run All in the editor**. See [KAGGLE_README.md](KAGGLE_README.md) for accelerator settings, CPU fallback, saving outputs, and resuming. The notebook packages the same source and runs the full benchmark. Native `.keras` archives require the custom classes above when loaded in a fresh process.
+
+The regression suite checks loss/void-label semantics, checkpoint and optimizer recovery, the packaged notebook, and the Streamlit upload flow with the shipped model, including coverage totals, downloads, overlay reruns, and invalid files. It does not rerun the official GPU benchmark.
 
 The official training results are valid only once `results.json` is produced after all four full runs and held-out evaluation. Do not describe a smoke run or an in-progress run as fully trained.
 
