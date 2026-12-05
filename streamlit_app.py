@@ -5,6 +5,8 @@ import io
 import os
 from pathlib import Path
 
+os.environ["KERAS_BACKEND"] = "tensorflow"
+
 import keras
 import numpy as np
 import pandas as pd
@@ -45,9 +47,21 @@ def image_bytes(image: Image.Image) -> bytes:
     return buffer.getvalue()
 
 
-@st.cache_resource(show_spinner=False)
-def load_segmentation_model(path: str):
+@st.cache_resource(show_spinner=False, max_entries=2)
+def load_segmentation_model(path: str, revision: int):
     return keras.models.load_model(path, compile=False)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def predict_mask(image_data: bytes, path: str, revision: int) -> np.ndarray:
+    """Reuse inference when only display settings change; invalidate replaced weights."""
+    with Image.open(io.BytesIO(image_data)) as image:
+        tensor = prepare_image(image)
+    model = load_segmentation_model(path, revision)
+    logits = np.asarray(model(tensor, training=False))
+    if logits.shape != (1, MODEL_SIZE, MODEL_SIZE, len(NAMES)) or not np.isfinite(logits).all():
+        raise ValueError("The checkpoint did not produce finite 256 x 256 five-class logits.")
+    return logits[0].argmax(axis=-1).astype(np.uint8)
 
 
 st.set_page_config(
@@ -96,9 +110,11 @@ if not MODEL_PATH.is_file():
 
 result_slot = st.container()
 with result_slot.skeleton(height=430):
-    model = load_segmentation_model(str(MODEL_PATH))
-    logits = model.predict(prepare_image(source_image), verbose=0)
-    prediction = np.argmax(logits[0], axis=-1).astype(np.uint8)
+    try:
+        prediction = predict_mask(image_bytes(source_image), str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns)
+    except Exception as error:
+        st.error(f"The model could not process this image: {error}", icon=":material/error:")
+        st.stop()
     mask_image = colorize(prediction)
     overlay_image = blend(source_image, mask_image, opacity)
 
@@ -136,7 +152,7 @@ with table_col:
     st.dataframe(
         summary,
         hide_index=True,
-        column_config={"Color": st.column_config.ColorColumn("Palette")},
+        column_config={"Color": st.column_config.TextColumn("Palette")},
         key="coverage_table",
     )
 with chart_col:
