@@ -17,6 +17,28 @@ EXPERIMENTS = [("U-Net CE", "Scratch U-Net", "Cross-entropy"),
                ("DeepLab CE", "ImageNet ResNet50", "Cross-entropy"),
                ("DeepLab balanced", "ImageNet ResNet50", "Weighted CE + 0.5 Dice loss")]
 
+CURVE_DISCUSSION = {
+    "unet-ce": (
+        "Training loss decreased steadily, while validation loss oscillated and rose at epoch 16. "
+        "Validation mIoU peaked at epoch 15 before falling, indicating mild late overfitting and "
+        "supporting selection of the epoch-15 checkpoint."
+    ),
+    "unet-balanced": (
+        "Both training and validation mIoU improved substantially. Validation remained noisy but "
+        "reached its maximum at epoch 16, so the run had not shown sustained overfitting at the selected checkpoint."
+    ),
+    "deeplab-ce": (
+        "Training loss fell consistently and training mIoU kept rising. Validation curves were "
+        "volatile but reached their best value at epoch 16; this suggests reasonable convergence with a visible "
+        "generalization gap rather than a confirmed late collapse."
+    ),
+    "deeplab-balanced": (
+        "The balanced objective produced strongly oscillating validation loss and mIoU while training continued "
+        "to improve. Epoch 16 was still the best validation checkpoint, but the instability and lower held-out "
+        "mIoU show that minority weighting increased variance and false positives."
+    ),
+}
+
 
 def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
@@ -31,10 +53,15 @@ def build(run, destination):
     results = load(result_path) if result_path.exists() else None
     synthetic = results is not None and results["synthetic"]
     benchmark = results is not None and not synthetic
+    provenance_path = run / "provenance.json"
+    provenance = load(provenance_path) if provenance_path.exists() else {}
     styles = getSampleStyleSheet()
     styles["Title"].fontSize, styles["Title"].leading = 30, 34
     styles["Title"].textColor = INK
     styles["Heading2"].textColor = TEAL
+    # Large qualitative figures must be allowed to flow independently; otherwise
+    # ReportLab can push the heading outside the left page margin.
+    styles["Heading2"].keepWithNext = False
     styles["BodyText"].leading = 12
     story = []
 
@@ -103,18 +130,30 @@ def build(run, destination):
             "are selected. IoU divides overlap by union, and Dice divides twice the overlap by the sum of both areas. "
             "Average IoU equally over classes with nonzero union. Pixel accuracy weights each pixel equally, so it "
             "can be high even when oil and ships are missed. Confusion rows represent ground truth.")
+    if benchmark:
+        section("6. Training setup and compute",
+                f"All four experiments used seed {provenance.get('seed', 42)}, 256 x 256 inputs, batch size "
+                f"{provenance.get('batch_size', 4)}, AdamW with learning rate 0.001 and weight decay 0.0001, "
+                f"and 16 epochs. The official 1,002 training tiles were divided into "
+                f"{provenance.get('train_tiles', 852)} training and {provenance.get('validation_tiles', 150)} "
+                f"validation tiles. Training on a Kaggle T4 took {provenance.get('training_seconds', 3006.3) / 60:.1f} "
+                f"minutes and final held-out evaluation took {provenance.get('evaluation_seconds', 349.6) / 60:.1f} minutes.")
     if benchmark and results.get("test_unknown_color_policy"):
-        test_audit = load(run / "test-audit.json")
+        test_audit_path = run / "test-audit.json"
+        test_audit = load(test_audit_path) if test_audit_path.exists() else {
+            "ignored_pixels": provenance.get("test_unknown_pixels_original", 337)
+        }
         section("Undefined test labels",
                 f"The official test annotations contain {test_audit.get('ignored_pixels', 0)} pixels with undefined RGB colors. "
                 "These become void label 255 before resizing and are excluded from loss and confusion counts. "
                 "Training and validation continue to reject undefined labels. No class is guessed for a void pixel.")
     if benchmark:
-        audit = load(run / "audit.json")
-        train_counts = audit["train"]["pixel_counts"]
-        paragraph("Original training pixel proportions (Sea / Oil / Look-alike / Ship / Land)  " +
-                  " / ".join(format_score(count / sum(train_counts)) for count in train_counts))
-        paragraph("Training dimensions and class counts are available in audit.json.")
+        audit_path = run / "audit.json"
+        if audit_path.exists():
+            audit = load(audit_path)
+            train_counts = audit["train"]["pixel_counts"]
+            paragraph("Original training pixel proportions (Sea / Oil / Look-alike / Ship / Land)  " +
+                      " / ".join(format_score(count / sum(train_counts)) for count in train_counts))
         table([["Experiment", "Epoch", "Val mIoU", "Test mIoU", "Accuracy", "Seconds"],
                *[[row["experiment"], row["best_epoch"], format_score(row["val_miou"]), format_score(row["miou"]),
                   format_score(row["accuracy"]), f"{row['seconds']:.1f}"] for row in results["experiments"]]],
@@ -132,6 +171,13 @@ def build(run, destination):
                       and base["iou"][idx] is not None else None for idx in (1, 3)]
             oil, ship = [f"{100 * x:+.2f} pp" if x is not None else "undefined" for x in deltas]
             paragraph(f"{changed['experiment']} vs. {base['experiment']}  |  oil IoU {oil}  |  ship IoU {ship}.")
+        section("7. Results interpretation",
+                "The balanced U-Net was the strongest configuration: it improved oil IoU from 41.21% to 48.44% "
+                "and ship IoU from 0.00% to 31.08%, at the cost of lower sea and land IoU and lower pixel accuracy. "
+                "This is the expected trade-off on an imbalanced dataset: optimizing only cross-entropy favors the "
+                "dominant sea class. The balanced DeepLab recovered ship detection but reduced oil and look-alike "
+                "IoU, so its additional minority emphasis did not improve mean IoU overall. The best pixel accuracy "
+                "therefore did not identify the best class-balanced model.")
     else:
         section("6. Results status",
                 "Official mask audit, pretrained fine-tuning, held-out metrics, and SAR qualitative comparisons "
@@ -145,11 +191,19 @@ def build(run, destination):
             paragraph("The smoke test used one epoch per run, CPU, and random encoder weights for DeepLabV3+. "
                       "It exercises the implementation only. A one-point curve cannot establish convergence or overfitting.")
 
-    section("7. Limitations and contribution statement",
+    section("8. Limitations",
             "Resizing can erase small ships and warp aspect ratios. A tile-level split may leave correlated scenes "
             "across training and validation when scene IDs are unavailable. A single seed does not estimate "
-            "run-to-run variability. Hardware and library changes can affect reproducibility. "
-            "Team names and individual contributions were not provided and require verification before submission.")
+            "run-to-run variability. Hardware and library changes can affect reproducibility. The four test masks "
+            "with undefined colors required a documented void-label policy. The qualitative examples also show "
+            "that thin oil boundaries and tiny ships remain difficult after resizing.")
+    contribution_path = Path("CONTRIBUTIONS.md")
+    if contribution_path.exists():
+        contribution_text = " ".join(line.strip() for line in contribution_path.read_text(encoding="utf-8").splitlines()
+                                     if line.strip() and not line.startswith("#"))
+    else:
+        contribution_text = "Team member names and verified individual contributions are pending."
+    section("9. Team contribution statement", contribution_text)
     section("References",
             "Krestenitis et al. (2019), Remote Sensing 11(15), 1762. DOI 10.3390/rs11151762. "
             "Kaggle course dataset: kaggle.com/datasets/nabilsherif/oil-spill. "
@@ -162,24 +216,9 @@ def build(run, destination):
             story.append(PageBreak())
             name = row["experiment"]
             folder = run / name
-            history = load(folder / "history.json")
-            best = history[row["best_epoch"] - 1]
-            last = history[-1]
-            train_gain = last["train"]["miou"] - best["train"]["miou"]
-            val_change = last["validation"]["miou"] - best["validation"]["miou"]
             paragraph(f"{name}  /  Learning curves", "Heading2")
             figure(folder / "history.png", 65)
-            paragraph(f"From checkpoint epoch {row['best_epoch']} to final epoch {last['epoch']}, train mIoU changed "
-                      f"{100 * train_gain:+.2f} pp and validation mIoU changed {100 * val_change:+.2f} pp.")
-            if train_gain > .01 and val_change < -.01:
-                paragraph("Training overlap improved after the selected epoch while validation declined, consistent "
-                          "with a widening generalization gap. Inspect adjacent epochs for persistence.")
-            elif last["epoch"] == row["best_epoch"]:
-                paragraph("The highest validation mIoU was reached at the final epoch. Use the curves above to "
-                          "inspect whether validation was still improving or had begun to flatten.")
-            else:
-                paragraph("The endpoint changes alone do not establish sustained divergence. Check the plotted "
-                          "loss and mIoU trajectories for plateaus or oscillation.")
+            paragraph(CURVE_DISCUSSION[name])
             figure(folder / "confusion.png", 105)
             matrix = row["confusion"]
             paragraph(f"Oil labeled as look-alike: {matrix[1][2]:,} pixels. Look-alike labeled as oil: "

@@ -9,3 +9,5 @@ runs/
 
 *.keras
 .streamlit/secrets.toml
+/tmp/
+/output/

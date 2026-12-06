@@ -1,0 +1,21 @@
+{
+  "source_notebook": "sar-keras-evaluation (1).ipynb",
+  "source": "Kaggle saved evaluation run 375034196",
+  "evaluation_url": "https://www.kaggle.com/code/mohamedezzat777/sar-keras-evaluation/output",
+  "training_url": "https://www.kaggle.com/code/mohamedezzat777/sar-slick-lab",
+  "training_seconds": 3006.3,
+  "evaluation_seconds": 349.6,
+  "official_train_tiles": 1002,
+  "train_tiles": 852,
+  "validation_tiles": 150,
+  "test_tiles": 110,
+  "seed": 42,
+  "epochs": 16,
+  "image_size": [
+    256,
+    256
+  ],
+  "batch_size": 4,
+  "test_unknown_pixels_original": 337,
+  "test_unknown_pixels_resized": 22
+}

@@ -91,3 +91,18 @@ The official test set contains 337 non-palette pixels across img_0016, img_0032,
 ## Completed official benchmark
 
 All four runs completed 16 epochs on Kaggle T4 in 50m 6s. Evaluation completed separately in 5m 50s after excluding undefined test labels. Test mIoU: U-Net CE 54.84%, U-Net balanced 59.68%, DeepLab CE 55.23%, DeepLab balanced 54.94%. The validation-selected U-Net balanced checkpoint is at epoch 16. Its oil IoU is 48.44% and ship IoU 31.08%; ship segmentation remains limited. Weights, full metrics, predictions and report: https://www.kaggle.com/code/mohamedezzat777/sar-keras-evaluation/output . The original training notebook still records its post-training annotation-audit failure; the separate evaluation notebook records the successful final benchmark.
+
+## Submission evidence
+
+The repository now includes a self-contained copy of the official saved-run evidence so the work can be reviewed without relying on a live Kaggle session:
+
+- `SAR_Keras_Evaluation.ipynb`: executed evaluation notebook with the complete JSON metrics and all official figures embedded.
+- `SAR_Slick_Lab_Report.pdf`: final 12-page report with methods, all four result tables, per-class IoU/Dice, curve interpretation, confusion analysis and qualitative failure cases.
+- `artifacts/final/results.json`: machine-readable held-out metrics and confusion matrices.
+- `artifacts/final/*/history.png`: training and validation loss/mIoU curves.
+- `artifacts/final/*/confusion.png`: normalized class-wise confusion matrices.
+- `artifacts/final/*/predictions.png`: representative predictions, missed-ship examples and oil/look-alike failures.
+- `RESULTS.md`: concise text summary of the official benchmark.
+- `CONTRIBUTIONS.md`: sole-contributor statement covering the completed implementation, training, evaluation, documentation, testing, packaging, and deployment work.
+
+The two Kaggle notebooks are currently private. Make them public or otherwise grant the instructor access before submitting their links.
