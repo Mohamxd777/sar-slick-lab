@@ -1,9 +1,6 @@
 import importlib.util
-import io
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 
@@ -16,34 +13,38 @@ def load_helpers():
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        # st.stop() is expected when the module is imported without an upload.
         pass
     return module
-
-
-def test_image_preprocessing_and_palette():
-    app = load_helpers()
-    image = Image.new("L", (32, 20), 127)
-    tensor = app.prepare_image(image)
-    assert tensor.shape == (1, 256, 256, 3)
-    assert tensor.dtype == np.float32
-
-    mask = np.arange(5, dtype=np.uint8)[None, :]
-    colored = np.asarray(app.colorize(mask))
-    np.testing.assert_array_equal(colored[0], app.COLORS)
 
 
 def test_empty_app_renders_without_exception():
     app = AppTest.from_file(str(APP), default_timeout=15).run()
     assert not app.exception
-    assert app.title[0].value == "SAR slick detector"
-    assert app.file_uploader
-    assert "Ready for an image" in app.subheader[0].value
-    assert len(app.tabs) == 3
+    assert app.title[0].value == "SAR oil-spill segmentation study"
+    assert not app.file_uploader
+    assert len(app.tabs) == 4
+    assert [tab.label for tab in app.tabs] == [
+        "Methodology", "Model comparison", "Training curves", "Detailed results"
+    ]
+    assert "Data and experimental methodology" in [header.value for header in app.header]
     assert "Held-out benchmark" in [header.value for header in app.header]
+    assert "Training curves and interpretation" in [header.value for header in app.header]
     comparison = next(frame.value for frame in app.dataframe if "Test mIoU (%)" in frame.value.columns)
     assert len(comparison) == 4
     assert comparison.loc[comparison["Experiment"] == "U-Net · Balanced", "Test mIoU (%)"].iloc[0] == 59.68
+
+
+def test_methodology_includes_examiner_questions():
+    app = AppTest.from_file(str(APP), default_timeout=20).run()
+    rendered = "\n".join(
+        element.value for element in [*app.markdown, *app.caption, *app.info, *app.warning]
+        if isinstance(element.value, str)
+    )
+    assert "look-alike resembles the oil-spill class" in rendered
+    assert "Sea has the lowest weight (1.0)" in rendered
+    assert "learning rate" in rendered.lower()
+    settings = next(frame.value for frame in app.dataframe if "Reason" in frame.value.columns)
+    assert settings.loc[settings["Item"] == "Learning rate", "Value"].iloc[0] == "0.001"
 
 
 def test_benchmark_tables_match_checked_in_results():
@@ -70,27 +71,3 @@ def test_full_presentation_opens_and_navigates():
     next_button.click().run()
     assert app.selectbox[0].value == "2 · Problem and classes"
     assert any(title.value == "Problem and output classes" for title in app.title)
-
-
-def test_real_checkpoint_upload_and_overlay_rerun():
-    """Exercise the shipped weights, coverage table, downloads and display rerun."""
-    buffer = io.BytesIO()
-    Image.new("L", (48, 32), 110).save(buffer, format="PNG")
-    app = AppTest.from_file(str(APP), default_timeout=60).run()
-    app.file_uploader[0].upload("sar.png", buffer.getvalue(), "image/png").run()
-    assert not app.exception
-    assert not app.error
-    summary = app.dataframe[0].value
-    assert summary["Pixels"].sum() == 256 * 256
-    assert abs(summary["Coverage (%)"].sum() - 100) < .03
-    assert len(app.get("download_button")) == 2
-    app.slider[0].set_value(.75).run()
-    assert not app.exception
-    np.testing.assert_array_equal(app.dataframe[0].value["Pixels"], summary["Pixels"])
-
-
-def test_invalid_image_shows_actionable_error():
-    app = AppTest.from_file(str(APP), default_timeout=30).run()
-    app.file_uploader[0].upload("broken.png", b"not a PNG", "image/png").run()
-    assert not app.exception
-    assert "could not be opened" in app.error[0].value

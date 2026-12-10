@@ -1,34 +1,28 @@
 """Streamlit inference app for the trained SAR slick segmentation model."""
 from __future__ import annotations
 
-import io
 import json
-import os
 from pathlib import Path
 
-os.environ["KERAS_BACKEND"] = "tensorflow"
-
-import keras
 import numpy as np
 import pandas as pd
 import streamlit as st
-from PIL import Image
 
-import metrics  # noqa: F401 - registers the serializable training loss
-import models  # noqa: F401 - registers the serializable preprocessing layer
-from data_io import COLORS, MEAN, NAMES, STD
+from data_io import COLORS, NAMES
 
 
 APP_DIR = Path(__file__).resolve().parent
-MODEL_PATH = Path(os.environ.get("SAR_MODEL_PATH", APP_DIR / "model" / "best.keras"))
 RESULTS_PATH = APP_DIR / "artifacts" / "final" / "results.json"
-MODEL_SIZE = 256
 
 EXPERIMENT_LABELS = {
     "unet-ce": "U-Net · Cross-entropy",
     "unet-balanced": "U-Net · Balanced",
     "deeplab-ce": "DeepLabV3+ · Cross-entropy",
     "deeplab-balanced": "DeepLabV3+ · Balanced",
+}
+HISTORY_PATHS = {
+    key: APP_DIR / "artifacts" / "final" / key / "history.png"
+    for key in EXPERIMENT_LABELS
 }
 
 PRESENTATION_SLIDES = (
@@ -44,30 +38,6 @@ PRESENTATION_SLIDES = (
     "10 · Deployment and inference",
     "11 · Limitations and conclusion",
 )
-
-
-def prepare_image(image: Image.Image, size: int = MODEL_SIZE) -> np.ndarray:
-    """Convert an uploaded image into the model's standardized NHWC input."""
-    rgb = image.convert("RGB").resize((size, size), Image.Resampling.BILINEAR)
-    array = np.asarray(rgb, dtype=np.float32) / 255.0
-    return ((array - MEAN) / STD)[None, ...]
-
-
-def colorize(mask: np.ndarray) -> Image.Image:
-    """Map class IDs to the benchmark palette."""
-    return Image.fromarray(COLORS[np.asarray(mask, dtype=np.uint8)])
-
-
-def blend(image: Image.Image, mask_image: Image.Image, opacity: float) -> Image.Image:
-    """Blend a color mask over its source image."""
-    source = image.convert("RGB").resize(mask_image.size, Image.Resampling.BILINEAR)
-    return Image.blend(source, mask_image, opacity)
-
-
-def image_bytes(image: Image.Image) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
 
 
 @st.cache_data(show_spinner=False)
@@ -233,33 +203,16 @@ def render_presentation(results, comparison, iou, dice, winner) -> None:
         st.rerun()
 
 
-@st.cache_resource(show_spinner=False, max_entries=2)
-def load_segmentation_model(path: str, revision: int):
-    return keras.models.load_model(path, compile=False)
-
-
-@st.cache_data(show_spinner=False, max_entries=8)
-def predict_mask(image_data: bytes, path: str, revision: int) -> np.ndarray:
-    """Reuse inference when only display settings change; invalidate replaced weights."""
-    with Image.open(io.BytesIO(image_data)) as image:
-        tensor = prepare_image(image)
-    model = load_segmentation_model(path, revision)
-    logits = np.asarray(model(tensor, training=False))
-    if logits.shape != (1, MODEL_SIZE, MODEL_SIZE, len(NAMES)) or not np.isfinite(logits).all():
-        raise ValueError("The checkpoint did not produce finite 256 x 256 five-class logits.")
-    return logits[0].argmax(axis=-1).astype(np.uint8)
-
-
 st.set_page_config(
     page_title="SAR slick detector",
     page_icon=":material/satellite_alt:",
     layout="wide",
 )
 
-st.title("SAR slick detector", icon=":material/satellite_alt:")
+st.title("SAR oil-spill segmentation study", icon=":material/satellite_alt:")
 st.markdown(
-    "Upload a satellite SAR tile to segment **sea, oil spill, look-alike, ship, and land** "
-    "with the validation-selected balanced U-Net."
+    "Complete methodology and held-out results for the Keras comparison of **U-Net** and **DeepLabV3+** "
+    "across five SAR segmentation classes."
 )
 
 try:
@@ -271,107 +224,116 @@ except (OSError, KeyError, ValueError, json.JSONDecodeError) as error:
     st.warning(f"Benchmark results could not be loaded: {error}", icon=":material/warning:")
 
 with st.sidebar:
-    st.header("Display settings", icon=":material/tune:")
-    opacity = st.slider("Overlay opacity", 0.0, 1.0, 0.55, 0.05)
+    st.header("Study summary", icon=":material/summarize:")
     st.caption("Model: balanced U-Net · 256 × 256 · five classes")
+    st.caption("Learning rate: 0.001 · batch size: 4 · 16 epochs")
     st.caption("Official held-out test mIoU: 59.68%")
 
-prediction_tab, benchmark_tab, details_tab = st.tabs(
-    ["Try the model", "Model comparison", "Detailed results"]
+methodology_tab, benchmark_tab, training_tab, details_tab = st.tabs(
+    ["Methodology", "Model comparison", "Training curves", "Detailed results"]
 )
 
-with prediction_tab:
-    uploader = st.file_uploader(
-        "Upload a SAR image",
-        type=("png", "jpg", "jpeg", "tif", "tiff", "bmp"),
-        help="Use an unlabelled RGB or grayscale SAR image. The model resizes it to 256 × 256.",
+with methodology_tab:
+    st.header("Data and experimental methodology", icon=":material/science:")
+    headline = st.columns(5)
+    headline[0].metric("Classes", "5")
+    headline[1].metric("Train", "852")
+    headline[2].metric("Validation", "150")
+    headline[3].metric("Test", "110")
+    headline[4].metric("Learning rate", "0.001")
+
+    st.subheader("Classes and the look-alike problem")
+    class_table = pd.DataFrame({
+        "ID": range(5),
+        "Class": NAMES,
+        "Mask RGB": [f"({r}, {g}, {b})" for r, g, b in COLORS],
+    })
+    st.dataframe(class_table, hide_index=True, width="stretch", key="method_classes")
+    st.info(
+        "A look-alike resembles the oil-spill class in SAR imagery because both may appear dark. "
+        "It is not confirmed oil and may arise from natural films, low wind, rain effects, or ocean-current boundaries; "
+        "the dataset does not identify the physical cause of every look-alike.",
+        icon=":material/waves:",
     )
 
-    if uploader is None:
-        with st.container(border=True):
-            st.subheader("Ready for an image", icon=":material/upload_file:")
-            st.write("Choose a SAR tile above to generate a segmentation mask.")
-    else:
-        try:
-            source_image = Image.open(uploader).convert("RGB")
-        except Exception as error:
-            st.error(f"The uploaded file could not be opened as an image: {error}", icon=":material/error:")
-        else:
-            if not MODEL_PATH.is_file():
-                st.error(
-                    "The trained checkpoint is not available in this deployment. "
-                    "Add `model/best.keras` or set `SAR_MODEL_PATH`.",
-                    icon=":material/model_training:",
-                )
-            else:
-                result_slot = st.container()
-                with result_slot.skeleton(height=430):
-                    try:
-                        prediction = predict_mask(
-                            image_bytes(source_image), str(MODEL_PATH), MODEL_PATH.stat().st_mtime_ns
-                        )
-                    except Exception as error:
-                        st.error(f"The model could not process this image: {error}", icon=":material/error:")
-                        prediction = None
+    preprocessing, alignment = st.columns(2)
+    with preprocessing.container(border=True):
+        st.subheader("Preprocessing and normalization")
+        st.markdown(
+            "1. Convert every image to RGB.\n"
+            "2. Decode exact mask colours into IDs 0–4.\n"
+            "3. Resize images to 256 × 256 with bilinear interpolation.\n"
+            "4. Resize masks with nearest neighbour to preserve class IDs.\n"
+            "5. Divide pixels by 255, then apply ImageNet channel normalization.\n"
+            "6. During training, apply aligned horizontal flips and 0/90/180/270° rotations."
+        )
+        st.code(
+            "x = image.astype(np.float32) / 255\n"
+            "x = (x - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]",
+            language="python",
+        )
+    with alignment.container(border=True):
+        st.subheader("Image–mask alignment checks")
+        st.markdown(
+            "- Pair files by the same case-insensitive filename stem (`img_0001` with `img_0001`).\n"
+            "- Reject duplicate stems.\n"
+            "- Reject missing image or mask partners.\n"
+            "- Reject image–mask dimension differences.\n"
+            "- Apply every augmentation identically to the image and mask.\n"
+            "- Reject unknown colours in training/validation; test void pixels use ID 255 and are ignored."
+        )
+        st.code("if images.keys() != masks.keys(): raise ValueError\nif source.size != mask.size: raise ValueError", language="python")
 
-                if prediction is not None:
-                    mask_image = colorize(prediction)
-                    overlay_image = blend(source_image, mask_image, opacity)
-                    left, middle, right = st.columns(3)
-                    with left.container(border=True, height="stretch"):
-                        st.subheader("Input")
-                        st.image(source_image, width="stretch", alt="Uploaded SAR satellite tile")
-                    with middle.container(border=True, height="stretch"):
-                        st.subheader("Segmentation")
-                        st.image(mask_image, width="stretch", alt="Five-class predicted segmentation mask")
-                    with right.container(border=True, height="stretch"):
-                        st.subheader("Overlay")
-                        st.image(overlay_image, width="stretch", alt="Predicted segmentation colors over the SAR tile")
+    st.subheader("Split, training and loss")
+    settings = pd.DataFrame({
+        "Item": ["Official train pairs", "Split", "Seed", "Epochs", "Batch size", "Learning rate", "Optimizer", "Weight decay", "Selection metric"],
+        "Value": ["1,002", "852 train / 150 validation (85/15)", "42", "16", "4", "0.001", "AdamW", "0.0001", "Validation mIoU"],
+        "Reason": [
+            "Provided training collection", "Reproducible held-out validation", "Repeatable split and shuffling",
+            "Fixed equal compute budget across four experiments", "Fits both models in GPU memory",
+            "Shared controlled setting", "Adaptive optimization with decoupled weight decay",
+            "Regularization", "Appropriate for imbalanced segmentation",
+        ],
+    })
+    st.dataframe(settings, hide_index=True, width="stretch", key="training_settings")
+    st.warning(
+        "Sixteen epochs and batch size four were controlled practical choices, not proven global optima. "
+        "A stronger follow-up would use a larger maximum epoch count with early stopping and learning-rate reduction.",
+        icon=":material/experiment:",
+    )
 
-                    counts = np.bincount(prediction.ravel(), minlength=len(NAMES))
-                    percentages = counts / counts.sum() * 100.0
-                    summary = pd.DataFrame({
-                        "Class": NAMES,
-                        "Pixels": counts,
-                        "Coverage (%)": np.round(percentages, 2),
-                        "Color": [f"rgb({r}, {g}, {b})" for r, g, b in COLORS],
-                    })
-                    st.subheader("Predicted coverage", icon=":material/analytics:")
-                    metrics_row = st.columns(4)
-                    for column, index in zip(metrics_row, range(1, 5)):
-                        column.metric(NAMES[index], f"{percentages[index]:.2f}%")
-
-                    table_col, chart_col = st.columns(2)
-                    with table_col:
-                        st.dataframe(
-                            summary,
-                            hide_index=True,
-                            column_config={"Color": st.column_config.TextColumn("Palette")},
-                            key="coverage_table",
-                        )
-                    with chart_col:
-                        st.bar_chart(summary, x="Class", y="Coverage (%)", color="Class")
-
-                    with st.container(horizontal=True):
-                        st.download_button(
-                            "Download mask", image_bytes(mask_image),
-                            f"{Path(uploader.name).stem}_segmentation.png", "image/png",
-                            icon=":material/download:", type="primary",
-                        )
-                        st.download_button(
-                            "Download overlay", image_bytes(overlay_image),
-                            f"{Path(uploader.name).stem}_overlay.png", "image/png",
-                            icon=":material/download:",
-                        )
+    weights = pd.DataFrame({
+        "Class": NAMES,
+        "Weight": [1.0, 8.0, 3.9471, 8.0, 4.0888],
+        "Interpretation": ["Lowest: dominant class", "Highest: capped rare class", "Moderate", "Highest: capped rare class", "Moderate"],
+    })
+    loss_col, model_col = st.columns(2)
+    with loss_col:
+        st.subheader("Weighting and loss")
+        st.dataframe(weights, hide_index=True, width="stretch", key="class_weights")
+        st.latex(r"w_c=\min\left(8,\sqrt{n_{max}/n_c}\right)")
+        st.latex(r"L_{balanced}=L_{weighted\ sparse\ CE}+0.5(1-Dice)")
+        st.caption("Sea has the lowest weight (1.0). Oil spill and ship have the highest capped weight (8.0).")
+    with model_col:
+        st.subheader("Architectures")
+        st.markdown(
+            "**U-Net:** trained from scratch; four encoder/decoder levels, skip connections and GroupNorm.\n\n"
+            "**DeepLabV3+:** ImageNet-pretrained ResNet50 encoder with new ASPP and decoder layers. "
+            "The entire encoder was trainable from epoch one, so it was fine-tuned end-to-end.\n\n"
+            "**Target format:** integer mask IDs, so training used sparse softmax cross-entropy from logits, "
+            "not one-hot categorical targets."
+        )
 
 with benchmark_tab:
     st.header("Held-out benchmark", icon=":material/leaderboard:")
     if benchmark is not None:
-        top = st.columns(4)
+        top = st.columns(5)
         top[0].metric("Best model", EXPERIMENT_LABELS[winning_row["experiment"]])
         top[1].metric("Best test mIoU", f"{100 * winning_row['miou']:.2f}%")
-        top[2].metric("Pixel accuracy", f"{100 * winning_row['accuracy']:.2f}%")
-        top[3].metric("Test images", str(benchmark["test_images"]))
+        top[2].metric("Winner accuracy", f"{100 * winning_row['accuracy']:.2f}%")
+        highest_accuracy = max(benchmark["experiments"], key=lambda row: row["accuracy"])
+        top[3].metric("Highest raw accuracy", f"{100 * highest_accuracy['accuracy']:.2f}%")
+        top[4].metric("Test images", str(benchmark["test_images"]))
         st.dataframe(
             comparison_table,
             hide_index=True,
@@ -386,9 +348,42 @@ with benchmark_tab:
             "percentage points on the held-out test set.",
             icon=":material/trophy:",
         )
+        st.info(
+            "U-Net Cross-entropy has the highest raw pixel accuracy (95.92%), but balanced U-Net has the best "
+            "mIoU (59.68%). mIoU is the primary metric because raw accuracy is dominated by abundant sea pixels.",
+            icon=":material/info:",
+        )
         st.caption(
             "All checkpoints were selected by validation mIoU before final test evaluation. "
             "The displayed training times cover each 16-epoch experiment."
+        )
+
+with training_tab:
+    st.header("Training curves and interpretation", icon=":material/show_chart:")
+    st.markdown(
+        "Each graph shows **objective loss** on the left and **mean IoU** on the right. "
+        "Blue is training and orange is validation. The saved checkpoint is selected by the highest validation mIoU."
+    )
+    if benchmark is not None:
+        interpretations = {
+            "unet-ce": "Best validation mIoU was 44.87% at epoch 15; the epoch-16 drop shows why the best checkpoint is saved instead of blindly using the final epoch.",
+            "unet-balanced": "Best validation mIoU was 54.11% at epoch 16. The curve was still competitive at the end, so a larger maximum with early stopping may help.",
+            "deeplab-ce": "Best validation mIoU was 49.14% at epoch 16. Training was still improving, but validation fluctuated.",
+            "deeplab-balanced": "Best validation mIoU was 53.12% at epoch 16. The validation curve is noisy, suggesting learning-rate scheduling and repeated seeds would strengthen the experiment.",
+        }
+        for row in benchmark["experiments"]:
+            name = row["experiment"]
+            st.subheader(EXPERIMENT_LABELS[name])
+            path = HISTORY_PATHS[name]
+            if path.is_file():
+                st.image(str(path), width="stretch", caption=interpretations[name])
+            else:
+                st.warning(f"Training graph not found: {path.name}")
+        st.warning(
+            "Recommended improvement: train with a higher maximum such as 30–50 epochs, use early stopping on "
+            "validation mIoU, and reduce the learning rate when validation stops improving. This is a recommendation, "
+            "not evidence that extra epochs will definitely improve the test score.",
+            icon=":material/tune:",
         )
 
 with details_tab:
