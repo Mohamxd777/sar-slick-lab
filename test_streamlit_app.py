@@ -22,14 +22,13 @@ def test_empty_app_renders_without_exception():
     assert not app.exception
     assert app.title[0].value == "SAR oil-spill segmentation study"
     assert not app.file_uploader
-    assert len(app.tabs) == 5
+    assert len(app.tabs) == 4
     assert [tab.label for tab in app.tabs] == [
-        "Methodology", "Model comparison", "Training curves", "Detailed results", "Quick viva answers"
+        "Methodology", "Model comparison", "Training curves", "Detailed results"
     ]
     assert "Data and experimental methodology" in [header.value for header in app.header]
     assert "Held-out benchmark" in [header.value for header in app.header]
     assert "Training curves and interpretation" in [header.value for header in app.header]
-    assert "Quick examiner answers" in [header.value for header in app.header]
     comparison = next(frame.value for frame in app.dataframe if "Test mIoU (%)" in frame.value.columns)
     assert len(comparison) == 4
     assert comparison.loc[comparison["Experiment"] == "U-Net · Balanced", "Test mIoU (%)"].iloc[0] == 59.68
@@ -61,13 +60,10 @@ def test_benchmark_tables_match_checked_in_results():
     assert iou.loc[iou["Class"] == "Ship", "U-Net · Balanced"].iloc[0] == 31.08
 
 
-def test_quick_viva_replaces_presentation():
+def test_no_presentation_or_request_specific_ui():
     app = AppTest.from_file(str(APP), default_timeout=20).run()
     assert not app.exception
     assert not any(button.label == "Open presentation" for button in app.button)
     assert not app.selectbox
-    assert any("It is **IoU**" in item.value for item in app.success)
-    labels = [expander.label for expander in app.expander]
-    assert "What was the learning rate?" in labels
-    assert "What achieved the highest accuracy?" in labels
-    assert "Was DeepLab pretrained?" in labels
+    assert "Quick examiner answers" not in [header.value for header in app.header]
+    assert "Quick viva answers" not in [tab.label for tab in app.tabs]
