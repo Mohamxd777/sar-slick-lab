@@ -229,8 +229,8 @@ with st.sidebar:
     st.caption("Learning rate: 0.001 · batch size: 4 · 16 epochs")
     st.caption("Official held-out test mIoU: 59.68%")
 
-methodology_tab, benchmark_tab, training_tab, details_tab = st.tabs(
-    ["Methodology", "Model comparison", "Training curves", "Detailed results"]
+methodology_tab, benchmark_tab, training_tab, details_tab, viva_tab = st.tabs(
+    ["Methodology", "Model comparison", "Training curves", "Detailed results", "Quick viva answers"]
 )
 
 with methodology_tab:
@@ -413,28 +413,58 @@ with details_tab:
             icon=":material/info:",
         )
 
+with viva_tab:
+    st.header("Quick examiner answers", icon=":material/quiz:")
+    st.success(
+        "It is **IoU** — capital I, lowercase o, capital U — meaning **Intersection over Union**. It is not LOU.",
+        icon=":material/spellcheck:",
+    )
+    quick_answers = (
+        ("How many classes?", "Five: sea, oil spill, look-alike, ship and land."),
+        ("What is a look-alike?", "A region that resembles an oil spill in SAR because both may appear dark. It is not confirmed oil; possible causes include natural films, low wind, rain effects or current boundaries."),
+        ("What preprocessing was used?", "RGB conversion, exact mask-colour decoding, 256 × 256 resizing, normalization, aligned flips and quarter-turn rotations. Images use bilinear resize; masks use nearest neighbour."),
+        ("How was normalization performed?", "Divide RGB pixels by 255, then use (x − [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]."),
+        ("How were images and masks matched?", "By the same case-insensitive filename stem. The loader rejects duplicates, missing partners and dimension mismatches, and applies identical augmentation to both."),
+        ("What split was used?", "From 1,002 official training pairs: 852 training and 150 validation using seed 42. The separate official test set has 110 images."),
+        ("What achieved the highest accuracy?", "U-Net Cross-entropy had the highest raw pixel accuracy: 95.92%."),
+        ("What was the best segmentation model?", "Balanced U-Net, with 59.68% test mIoU. mIoU is preferred because accuracy is dominated by sea pixels."),
+        ("What is class weighting?", "Rare classes contribute more to the loss. Sea has the lowest weight, 1.0. Oil spill and ship have the highest capped weight, 8.0."),
+        ("What did the training graphs show?", "Loss generally decreased and mIoU generally increased, but validation fluctuated. U-Net CE peaked at epoch 15; the other best validation checkpoints occurred at epoch 16."),
+        ("Would you change training after seeing the graphs?", "Test a larger maximum such as 30–50 epochs with early stopping on validation mIoU and learning-rate reduction. Extra epochs are not guaranteed to improve the test score."),
+        ("Why 16 epochs?", "It was a fixed equal compute budget for the four-model comparison, not a proven optimum. No formal epoch-count sweep was performed."),
+        ("Why batch size four?", "Segmentation feature maps use substantial GPU memory. Four fitted both U-Net and the larger DeepLab model at 256 × 256. GroupNorm also suits small batches."),
+        ("What was the learning rate?", "0.001 for all four experiments."),
+        ("What optimizer was used?", "AdamW with learning rate 0.001 and weight decay 0.0001."),
+        ("Was U-Net pretrained?", "No. U-Net was trained from scratch."),
+        ("Was DeepLab pretrained?", "Its ResNet50 encoder started from ImageNet weights. The ASPP and decoder were new, and the whole network was fine-tuned from epoch one."),
+        ("What loss was used?", "Standard runs used sparse softmax cross-entropy from logits. Balanced runs used weighted sparse cross-entropy plus 0.5 × Dice loss."),
+        ("Why sparse cross-entropy?", "Each mask pixel stores one integer class ID from 0 to 4, so one-hot categorical targets are unnecessary."),
+        ("What is IoU?", "IoU = TP / (TP + FP + FN). It measures overlap between predicted and true regions."),
+        ("What is mIoU?", "The mean of the five class IoUs. It gives every class comparable influence."),
+        ("What is Dice?", "Dice = 2TP / (2TP + FP + FN), another region-overlap score."),
+        ("Why was ship weakest?", "Ships occupy very few pixels, may shrink during resizing and receive a large IoU penalty from small positional errors."),
+        ("Why did U-Net win?", "Under this setup, its multi-level skip connections preserved spatial detail, GroupNorm suited the small batch and balanced loss helped rare classes. This does not mean U-Net is always better."),
+    )
+    for question, answer in quick_answers:
+        with st.expander(question):
+            st.write(answer)
+
+    st.subheader("Four-model scores to memorize")
+    if benchmark is not None:
+        st.dataframe(
+            comparison_table[["Experiment", "Test mIoU (%)", "Pixel accuracy (%)", "Best epoch"]],
+            hide_index=True,
+            width="stretch",
+            key="viva_scores",
+        )
+    st.code(
+        "Highest raw accuracy: U-Net CE = 95.92%\n"
+        "Best balanced segmentation: U-Net Balanced = 59.68% mIoU\n"
+        "Learning rate = 0.001 | Batch = 4 | Epochs = 16 | Optimizer = AdamW",
+        language="text",
+    )
+
 st.caption(
     "Research model, not an operational spill alert. Dark radar returns can have causes other than oil, "
     "and ship segmentation remains the weakest class in the held-out evaluation."
 )
-
-st.divider()
-presentation_callout, presentation_action = st.columns([4, 1])
-with presentation_callout:
-    st.subheader("Present the complete project", icon=":material/slideshow:")
-    st.write("Open an 11-slide technical presentation with evidence, equations, code flow, results, and speaker notes.")
-with presentation_action:
-    if st.button(
-        "Open presentation",
-        icon=":material/co_present:",
-        type="primary",
-        use_container_width=True,
-    ):
-        st.session_state.presentation_open = True
-
-if st.session_state.get("presentation_open", False):
-    if benchmark is None:
-        st.error("The presentation needs the bundled benchmark results.", icon=":material/error:")
-    else:
-        st.session_state.setdefault("presentation_slide", PRESENTATION_SLIDES[0])
-        render_presentation(benchmark, comparison_table, iou_table, dice_table, winning_row)
